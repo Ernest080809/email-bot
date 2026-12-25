@@ -5,7 +5,6 @@ import { UnrealBloomPass } from "three/addons/postprocessing/UnrealBloomPass.js"
 import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
 import { ShaderPass } from "three/addons/postprocessing/ShaderPass.js";
 import { mergeGeometries, mergeVertices } from "three/addons/utils/BufferGeometryUtils.js";
-import { Reflector } from "three/addons/objects/Reflector.js";
 
 /* ==========================================================================
    CONFIG — the only block you normally touch
@@ -190,7 +189,6 @@ const FOG = new THREE.Color().setRGB(0.9, 0.66, 0.43);
 scene.fog = new THREE.FogExp2(FOG, 0.0068);
 
 const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.1, 6000);
-camera.layers.enable(1);   // layer 1: wheat and dust, left out of the pond's reflection
 
 // Sun: low in the west, from the right of the path — golden hour
 const SUN_ELEV = THREE.MathUtils.degToRad(6.5), SUN_AZ = THREE.MathUtils.degToRad(102);
@@ -595,13 +593,6 @@ function drawSurfaceMaps() {
   const stoneH = pixCanvas(256, (u, v) => { const hgt = (fbm(u, v, 6, 6, 4) * 0.55 + 0.45) * (0.35 + 0.65 * crack(u, v)); return [hgt * 255, hgt * 255, hgt * 255]; });
   T.stoneN = normalMapFrom(stoneH, 5);
   T.stoneCol = tex(pixCanvas(256, (u, v) => { const k = 0.82 + 0.18 * crack(u, v), n = 0.85 + fbm(u, v, 8, 8, 3) * 0.3; return [255 * k * n, 255 * k * n, 250 * k * n]; }));
-  // pond floor: dark mud in the middle, sand and pebbles toward the edge
-  const floor = pixCanvas(256, (u, v) => {
-    const r = Math.min(1, Math.hypot(u - 0.5, v - 0.5) * 2), n = fbm(u, v, 6, 6, 4), peb = smooth(0.74, 0.8, vnoise(u * 40, v * 40, 40, 40));
-    return mixc(mixc(hex("#1a150e"), hex("#4a3d2a"), smooth(0.5, 1, r) * 0.7 + n * 0.25), hex("#6a5c48"), peb * 0.5);
-  });
-  T.pondFloor = tex(floor, { wrap: false }); T.pondFloorN = normalMapFrom(floor, 3, { wrap: false });
-  T.wetRim = tex(pixCanvas(128, (u, v) => { const r = Math.hypot(u - 0.5, v - 0.5) * 2 * 1.2, a = (1 - smooth(0.62, 1.0, r + (fbm(u, v, 5, 5, 3) - 0.5) * 0.25)) * 0.75; return [a * 255, a * 255, a * 255]; }), { srgb: false, wrap: false });
 }
 function texturesFromPixels(C) {
   T.log = tex(C.log); T.logN = normalMapFrom(C.log, 3);
@@ -690,34 +681,6 @@ function addRim(mat, k) {
       #include <opaque_fragment>`);
   };
 }
-// Water caustics: moving light threads on everything below the pond's surface
-const CAUSTIC_GLSL = `float caustic(vec2 p, float t) {
-  vec2 i = p; float c = 1.0;
-  for (int n = 0; n < 4; n++) {
-    float tt = t * (1.0 - (3.5 / float(n + 1)));
-    i = p + vec2(cos(tt - i.x) + sin(tt + i.y), sin(tt - i.y) + cos(tt + i.x));
-    c += 1.0 / length(vec2(p.x / (sin(i.x + tt) / 0.005), p.y / (cos(i.y + tt) / 0.005)));
-  }
-  c /= 4.0; c = 1.17 - pow(c, 1.4);
-  return pow(abs(c), 8.0);
-}`;
-function addCaustics(mat, waterY) {
-  mat.customProgramCacheKey = () => "caustics";
-  mat.onBeforeCompile = (sh) => {
-    sh.uniforms.uTime = windU.uTime;
-    sh.vertexShader = sh.vertexShader.replace("#include <common>", "#include <common>\nvarying vec3 vCw;")
-      .replace("#include <worldpos_vertex>", `#include <worldpos_vertex>
-        vec4 cW = vec4(transformed, 1.0);
-        #ifdef USE_INSTANCING
-          cW = instanceMatrix * cW;
-        #endif
-        vCw = (modelMatrix * cW).xyz;`);
-    sh.fragmentShader = sh.fragmentShader.replace("#include <common>", "#include <common>\nuniform float uTime; varying vec3 vCw;\n" + CAUSTIC_GLSL)
-      .replace("#include <emissivemap_fragment>", `#include <emissivemap_fragment>
-        float cMask = 1.0 - smoothstep(${(waterY - 0.012).toFixed(3)}, ${(waterY + 0.004).toFixed(3)}, vCw.y);
-        totalEmissiveRadiance += vec3(1.0, 0.85, 0.55) * caustic(vCw.xz * 6.0, uTime * 0.5) * 1.1 * cMask;`);
-  };
-}
 
 const M = {};
 function buildMaterials() {
@@ -756,14 +719,8 @@ function buildMaterials() {
   M.harvest = new THREE.MeshStandardMaterial({ map: T.harvest, roughness: 0.72 });
   M.tree = new THREE.MeshStandardMaterial({ map: T.tree, roughness: 0.8 });
   M.gold = new THREE.MeshStandardMaterial({ color: "#e8bd62", roughness: 1, roughnessMap: T.goldORM, metalness: 1, emissive: new THREE.Color("#8a5a16"), emissiveIntensity: 0.9 });
-  // the pond
-  M.pondFloor = new THREE.MeshStandardMaterial({ map: T.pondFloor, normalMap: T.pondFloorN, roughness: 0.95 });
-  M.pondStone = M.stone.clone();
-  M.wetMud = new THREE.MeshStandardMaterial({ color: "#3a2e22", alphaMap: T.wetRim, transparent: true, depthWrite: false, roughness: 0.4, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 });
-  M.water = new THREE.MeshStandardMaterial({ color: "#46504e", roughness: 0.08, metalness: 1, transparent: true, opacity: 0.92 });   // stand-in: mirrors the sky only
   Object.values(M).forEach((m) => { if (m.isMeshStandardMaterial && m !== M.glass) m.envMapIntensity = 0.5; });
-  M.gold.envMapIntensity = 1.4; M.water.envMapIntensity = 1;
-  addCaustics(M.pondFloor, POND_Y); addCaustics(M.pondStone, POND_Y);
+  M.gold.envMapIntensity = 1.4;
   [M.log, M.logEnd, M.paint, M.boards, M.shingle, M.lemekh, M.door, M.step, M.shutter, M.blue, M.red, M.star, M.moss, M.brick, M.tin].forEach((m) => addRim(m, 0.16));
   [M.birch, M.bark, M.stone, M.iron, M.brass, M.gold].forEach((m) => addRim(m, 0.3));
 }
@@ -946,7 +903,7 @@ function buildWheat() {
     if (isNear) { near.setMatrixAt(nn, m); near.setColorAt(nn, c); nn++; } else { far.setMatrixAt(nf, m); far.setColorAt(nf, c); nf++; }
   }
   near.count = nn; far.count = nf;
-  for (const im of [near, far]) { im.receiveShadow = true; im.frustumCulled = false; im.layers.set(1); scene.add(im); }
+  for (const im of [near, far]) { im.receiveShadow = true; im.frustumCulled = false; scene.add(im); }
 }
 
 /* ---------- carved boards (white paint, holes) ---------- */
@@ -1388,67 +1345,6 @@ function buildBushes() {
   scene.add(mesh(mergeGeometries(cores), M.foliageCore), cardsMesh(cards.filter((c) => !near(c)), M.leaf));
 }
 
-/* ---------- a puddle on the path in front of the porch: the izba mirrored in it (planar reflection), light threads on its stones ---------- */
-const POND = houseToWorld(-0.8, 0, 8.0), POND_Y = 0.045;
-const pondRig = { water: null, mirror: null, reflect: true };
-function updatePond() {
-  if (!pondRig.water) return;
-  const live = !!pondRig.mirror && pondRig.reflect && camera.position.distanceTo(POND) < 22;
-  if (pondRig.mirror) pondRig.mirror.visible = live;
-  pondRig.water.visible = !live;
-}
-const WATER_SHADER = {
-  uniforms: { color: { value: null }, tDiffuse: { value: null }, textureMatrix: { value: null }, uTime: { value: 0 }, uFog: { value: FOG }, uSun: { value: sunDir } },
-  vertexShader: `uniform mat4 textureMatrix; varying vec4 vUv; varying vec3 vW;
-    void main() { vUv = textureMatrix * vec4(position, 1.0); vec4 w = modelMatrix * vec4(position, 1.0); vW = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }`,
-  fragmentShader: `uniform vec3 color; uniform sampler2D tDiffuse; uniform float uTime; uniform vec3 uFog; uniform vec3 uSun; varying vec4 vUv; varying vec3 vW;
-    void main() {
-      vec2 p = vW.xz;
-      vec2 rip = vec2(sin(p.x * 3.1 + uTime * 0.8 + sin(p.y * 2.3 + uTime * 0.4)), cos(p.y * 2.9 - uTime * 0.7 + sin(p.x * 1.9)))
-               + 0.35 * vec2(sin(p.y * 7.0 - uTime * 1.3), cos(p.x * 6.0 + uTime * 1.1));
-      vec4 uv = vUv; uv.xy += rip * 0.0011 * uv.w;
-      vec3 refl = texture2DProj(tDiffuse, uv).rgb;
-      vec3 V = normalize(cameraPosition - vW);
-      float fres = 0.04 + 0.96 * pow(1.0 - clamp(V.y, 0.0, 1.0), 5.0);
-      vec3 col = mix(color, refl, clamp(0.55 + fres * 0.45, 0.0, 1.0));
-      vec3 n = normalize(vec3(rip.x * 0.03, 1.0, rip.y * 0.03));
-      col += vec3(1.0, 0.8, 0.5) * pow(max(dot(reflect(-V, n), uSun), 0.0), 300.0) * 8.0;   // the sun glitters on the ripples
-      float d = length(cameraPosition - vW) * 0.0068; col = mix(col, uFog, 1.0 - exp(-d * d));
-      gl_FragColor = vec4(col, clamp(0.46 + fres * 1.1, 0.0, 1.0));
-    }`,
-};
-function buildPond() {
-  // an irregular puddle, long along the path
-  const shape = (k) => { const sh = new THREE.Shape(); for (let i = 0; i < 64; i++) { const a = (i / 64) * Math.PI * 2, r = k * (1 + 0.09 * Math.sin(a * 3 + 1.3) + 0.06 * Math.sin(a * 5 + 0.4) + 0.03 * Math.sin(a * 9)), x = Math.cos(a) * r * 0.85, y = Math.sin(a) * r * 1.3; i ? sh.lineTo(x, y) : sh.moveTo(x, y); } return sh; };
-  const g = new THREE.Group(); g.position.set(POND.x, 0, POND.z); g.rotation.y = HOUSE_ROT; scene.add(g);
-  const flat = (geo, y, mat) => { const m = new THREE.Mesh(geo, mat); m.rotation.x = -Math.PI / 2; m.position.y = y; m.receiveShadow = true; g.add(m); return m; };
-  { const rg = new THREE.ShapeGeometry(shape(1.3), 24), uv = rg.attributes.uv, pos = rg.attributes.position;   // the darker, wet earth around it, fading out
-    for (let i = 0; i < uv.count; i++) uv.setXY(i, pos.getX(i) / (1.3 * 0.85 * 2 * 1.2) + 0.5, pos.getY(i) / (1.3 * 1.3 * 2 * 1.2) + 0.5);
-    flat(rg, 0.023, M.wetMud); }
-  const floorGeo = new THREE.ShapeGeometry(shape(1.0), 24);
-  { const uv = floorGeo.attributes.uv, pos = floorGeo.attributes.position; for (let i = 0; i < uv.count; i++) uv.setXY(i, pos.getX(i) / 3 + 0.5, pos.getY(i) / 3 + 0.5); }
-  flat(floorGeo, 0.026, M.pondFloor);
-  {
-    const rt = lowEnd ? 256 : 512;   // phones: half the mirror resolution, no multisampling
-    const water = new Reflector(new THREE.ShapeGeometry(shape(0.96), 24), { color: new THREE.Color("#060d09"), textureWidth: rt, textureHeight: rt, clipBias: 0.003, multisample: lowEnd ? 0 : 4, shader: WATER_SHADER });
-    water.material.uniforms.uTime = windU.uTime; water.material.transparent = true;
-    water.camera.layers.set(0);
-    water.rotation.x = -Math.PI / 2; water.position.y = POND_Y; g.add(water); pondRig.mirror = water;
-  }
-  // far away, or once a slow device gave the mirror up, a plain sky-reflecting surface stands in: the mirror costs a second render
-  pondRig.water = flat(new THREE.ShapeGeometry(shape(0.96), 24), POND_Y, M.water);
-  updatePond();
-  // a few stones lying in the water
-  const stoneGeo = new THREE.IcosahedronGeometry(0.17, 2);
-  { const sp = stoneGeo.attributes.position; for (let i = 0; i < sp.count; i++) { const v = new THREE.Vector3().fromBufferAttribute(sp, i); v.multiplyScalar(0.85 + vnoise(v.x * 9 + 5, v.y * 9 + v.z * 7, 999, 999) * 0.3); sp.setXYZ(i, v.x, v.y, v.z); } stoneGeo.computeVertexNormals(); }
-  const rocks = new THREE.InstancedMesh(stoneGeo, M.pondStone, 5), m = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler(), sc = new THREE.Vector3(), p = new THREE.Vector3(), col = new THREE.Color();
-  [[0.42, 0.5, 0.7], [-0.35, -0.3, 0.55], [0.15, -0.75, 0.45], [-0.55, 0.65, 0.4], [0.6, -0.2, 0.35]].forEach(([x, z, s2], i) => {
-    rocks.setMatrixAt(i, m.compose(p.set(x, 0.02, z), q.setFromEuler(e.set(rnd() * 3, rnd() * 3, rnd() * 3)), sc.set(s2, s2 * 0.5, s2 * 0.85)));
-    rocks.setColorAt(i, col.setHSL(0.08, 0.1, rr(0.28, 0.36)));
-  });
-  rocks.castShadow = rocks.receiveShadow = true; g.add(rocks);
-}
-
 /* ---------- dust in the low sun: tiny motes around you that light up when you look toward the sun ---------- */
 const dustU = { uTime: windU.uTime, uCam: { value: camera.position }, uSun: { value: sunDir }, uScale: { value: 600 } };
 function buildDust() {
@@ -1474,7 +1370,7 @@ function buildDust() {
     fragmentShader: `varying float vA;
       void main() { float a = (1.0 - smoothstep(0.0, 0.5, length(gl_PointCoord - 0.5))) * vA; gl_FragColor = vec4(vec3(1.0, 0.84, 0.58) * a * 1.5, 1.0); }`,   // additive: alpha 1, brightness in rgb
   });
-  const pts = new THREE.Points(g, mat); pts.frustumCulled = false; pts.layers.set(1); scene.add(pts);
+  const pts = new THREE.Points(g, mat); pts.frustumCulled = false; scene.add(pts);
 }
 
 /* ---------- trees: a soft, dark core for volume, leaf-cluster cards for the silhouette ---------- */
@@ -2269,7 +2165,6 @@ function update(dt, t) {
   if (S.arrived && !snap.door && t - S.arriveAt > 0.9) { snap.want = true; snap.door = true; }
   if (!snap.canvas && !snap.want && S.spawnAt >= 0 && t - S.spawnAt > 3.4) snap.want = true;
   updateSmoke(dt);
-  updatePond();
 }
 
 let baseFov = 48;
@@ -2300,8 +2195,7 @@ function adapt(raw) {
   if (perf.acc < 1.5) return;
   const avg = perf.acc / perf.n; perf.acc = 0; perf.n = 0;
   if (avg < Q.budget) return;
-  if (pondRig.mirror && pondRig.mirror.visible) pondRig.reflect = false;   // first the puddle gives up its mirror image
-  else if (lowEnd && bloom.enabled) bloom.enabled = false;   // phones give up the glow before the sharpness
+  if (lowEnd && bloom.enabled) bloom.enabled = false;   // phones give up the glow before the sharpness
   else if (perf.pr - 0.25 >= Q.minPr - 1e-6) { perf.pr -= 0.25; renderer.setPixelRatio(perf.pr); composer.setPixelRatio(perf.pr); resize(); }
   else if (bloom.enabled) bloom.enabled = false;
 }
@@ -2336,7 +2230,7 @@ async function boot() {
   bar(0.78); await nextFrame();
   { const t0 = performance.now();buildWheat(); tm("wheat", t0); progress(); }
   bar(0.88); await nextFrame();
-  { const t0 = performance.now();buildTrees(); buildBirch(); buildClouds(); buildSmoke(houseRef); buildBushes(); buildPond(); buildDust(); tm("trees", t0); progress(); }
+  { const t0 = performance.now();buildTrees(); buildBirch(); buildClouds(); buildSmoke(houseRef); buildBushes(); buildDust(); tm("trees", t0); progress(); }
   // sun + shadow camera centred on the house
   sun.position.copy(HOUSE_POS).addScaledVector(sunDir, 70); sun.target.position.copy(HOUSE_POS); sun.target.updateMatrixWorld();
   buildPost(); resize(); progress();
@@ -2346,7 +2240,7 @@ async function boot() {
   { const t0 = performance.now(); if (renderer.compileAsync) await renderer.compileAsync(scene, camera); else renderer.compile(scene, camera); tm("compile", t0); }
   composer.render(0.016); bar(1);
   renderControl(); tick();
-  window.__tt = { S, audio, song, openDrawer, setDist: (d) => { S.dist = clamp(d, 0, STOP_DIST); S.arrived = false; }, STOP_DIST, doorAction, renderer, camera, scene, enterField, collectKey, hitsKey, keyRig, pondRig, makeTicket, snap, phase, CH };
+  window.__tt = { S, audio, song, openDrawer, setDist: (d) => { S.dist = clamp(d, 0, STOP_DIST); S.arrived = false; }, STOP_DIST, doorAction, renderer, camera, scene, enterField, collectKey, hitsKey, keyRig, makeTicket, snap, phase, CH };
   // straight in after a form post or with #door; everyone else gets the Enter button (the click also unlocks the sound)
   if (flag("door") || posted || flag("nogate")) enterField(false);
   else { $("loader").classList.add("ready"); $("gate").hidden = false; if (!coarse) $("enterBtn").focus({ preventScroll: true }); }

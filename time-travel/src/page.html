@@ -193,6 +193,21 @@ a.submit{text-decoration:none}
 @media (prefers-reduced-motion:reduce){
   *,*::before,*::after{transition-duration:.01ms!important;animation:none!important}
 }
+/* #build: hidden recording mode for the "how it's made" video */
+html.build .hud,html.build .walk,html.build .spawn,html.build .flash,html.build .caption,html.build .drawer{display:none!important}
+.bt{position:fixed;inset:0;z-index:70;cursor:none;touch-action:none;-webkit-user-select:none;user-select:none}
+.bl{position:fixed;left:max(6vw,20px);top:max(11vh,64px);z-index:71;max-width:78vw;pointer-events:none;opacity:0;transform:translateY(4px);transition:opacity .16s,transform .16s;text-shadow:0 1px 14px rgba(0,0,0,.55)}
+.bl.on{opacity:1;transform:none}
+.bl b{display:block;font-family:var(--ui);font-weight:700;font-size:clamp(22px,6vw,36px);line-height:1.08;color:#fff}
+.bl span{display:block;margin-top:6px;font-family:var(--ui);font-weight:500;font-size:clamp(14px,3.9vw,20px);line-height:1.25;color:rgba(255,255,255,.86)}
+.be{position:fixed;inset:0;z-index:71;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:0 8vw;text-align:center;pointer-events:none}
+.be::before{content:"";position:absolute;inset:0;background:radial-gradient(ellipse 80% 45% at 50% 50%,rgba(14,8,3,.5),transparent 75%);opacity:0;transition:opacity .9s}
+.be.on::before{opacity:1}
+.be>*{position:relative;opacity:0;transition:opacity .7s var(--ease)}
+.be .on{opacity:1}
+.be p{margin:0;font-family:var(--display);font-style:italic;font-size:clamp(30px,7.4vw,58px);line-height:1.04;text-shadow:0 2px 40px rgba(20,10,0,.6)}
+.be strong{font-family:var(--ui);font-weight:600;font-size:clamp(15px,4.2vw,22px);letter-spacing:.32em;text-transform:uppercase;text-shadow:0 1px 18px rgba(0,0,0,.5)}
+.be small{font-family:var(--mono);font-size:clamp(11px,3vw,13px);letter-spacing:.16em;text-transform:uppercase;color:var(--bone-dim)}
 </style>
 <!--BODY-->
 <canvas id="scene" aria-label="First-person view: a path through a ripe wheat field leading to a wooden izba with a closed door"></canvas>
@@ -367,6 +382,7 @@ const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
 const hashFlags = new Set(location.hash.replace("#", "").split(/[.,]/).filter(Boolean));
 const flag = (k) => params.has(k) || hashFlags.has(k);
+const BUILD = flag("build");   // #build: hidden recording mode (effects switch on one by one, see initBuild)
 const store = {
   get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
   set(k, v) { try { localStorage.setItem(k, v); } catch (e) {} },
@@ -414,6 +430,7 @@ $("spawnLine").textContent = CONFIG.chapters[CH].line;
 
 // Funnel events → Shopify customer events (custom pixels: GA4, Meta, TikTok) and Google Tag Manager, if present
 function track(name, data = {}) {
+  if (BUILD) return;
   const payload = { chapter: CH + 1, phase: phase(), ...data };
   try { if (window.Shopify && window.Shopify.analytics) window.Shopify.analytics.publish(name, payload); } catch (e) {}
   try { (window.dataLayer = window.dataLayer || []).push({ event: name, ...payload }); } catch (e) {}
@@ -959,9 +976,10 @@ function windify(mat, { strength = 1, flutter = 1, sheen = true, ao = true, noBa
         transformed += ldir * amt;
         transformed.y -= amt * amt * 0.7 / sqrt(s2);
         vH = aH; vGust = gust;`);
+    sh.uniforms.uSSS = fxU.uSSS;
     sh.fragmentShader = sh.fragmentShader
       .replace("#include <common>", `#include <common>
-        varying float vH; varying float vGust;`)
+        uniform float uSSS; varying float vH; varying float vGust;`)
       .replace("#include <color_fragment>", `#include <color_fragment>
         ${ao ? "diffuseColor.rgb *= 0.5 + 0.5 * smoothstep(0.0, 0.85, vH);" : ""}
         ${sheen ? "diffuseColor.rgb *= 1.0 + vGust * 0.35 * vH;" : ""}`);
@@ -969,8 +987,8 @@ function windify(mat, { strength = 1, flutter = 1, sheen = true, ao = true, noBa
     if (translucent) sh.fragmentShader = sh.fragmentShader.replace("#include <opaque_fragment>", `
       #if NUM_DIR_LIGHTS > 0
       { vec3 tV = normalize(vViewPosition); vec3 tL = directionalLights[0].direction;
-        float tB = pow(saturate(dot(-tV, tL)), 6.0) + 0.08 * saturate(dot(-tV, tL));
-        outgoingLight += directionalLights[0].color * diffuseColor.rgb * tB * ${translucent.toFixed(2)} * (0.35 + 0.65 * vH); }
+        float tB = pow(saturate(dot(-tV, tL)), 6.0) + 0.08 * saturate(dot(-tV, tL)) + 0.22 * saturate(dot(-normal, tL));
+        outgoingLight += directionalLights[0].color * diffuseColor.rgb * tB * ${translucent.toFixed(2)} * uSSS * (0.35 + 0.65 * vH); }
       #endif
       #include <opaque_fragment>`);
     if (noBackfaceFlip) {
@@ -985,17 +1003,23 @@ function windify(mat, { strength = 1, flutter = 1, sheen = true, ao = true, noBa
 function addRim(mat, k) {
   mat.customProgramCacheKey = () => "rim" + k;
   mat.onBeforeCompile = (sh) => {
-    sh.fragmentShader = sh.fragmentShader.replace("#include <opaque_fragment>", `
+    sh.uniforms.uRim = fxU.uRim;
+    sh.fragmentShader = sh.fragmentShader.replace("#include <common>", "#include <common>\nuniform float uRim;").replace("#include <opaque_fragment>", `
       #if NUM_DIR_LIGHTS > 0
       { vec3 rV = normalize(vViewPosition); vec3 rL = directionalLights[0].direction;
         float rim = pow(1.0 - saturate(dot(normal, rV)), 3.0);
         float back = 0.2 + 0.8 * pow(saturate(dot(-rV, rL)), 2.0);
-        outgoingLight += directionalLights[0].color * rim * back * ${k.toFixed(2)} * (0.4 + 0.6 * diffuseColor.rgb); }
+        outgoingLight += directionalLights[0].color * rim * back * ${k.toFixed(2)} * uRim * (0.4 + 0.6 * diffuseColor.rgb);
+        #if NUM_HEMI_LIGHTS > 0
+          outgoingLight += hemisphereLights[0].skyColor * rim * ${(k * 1.6).toFixed(2)} * uRim;
+        #endif
+      }
       #endif
       #include <opaque_fragment>`);
   };
 }
 
+const fxU = { uSSS: { value: 1 }, uRim: { value: 1 } };   // 0/1 switches for #build
 const M = {};
 function buildMaterials() {
   M.log = new THREE.MeshStandardMaterial({ map: T.log, normalMap: T.logN, roughness: 0.92, color: "#f2e6d8" });
@@ -1684,7 +1708,7 @@ function buildDust() {
     fragmentShader: `varying float vA;
       void main() { float a = (1.0 - smoothstep(0.0, 0.5, length(gl_PointCoord - 0.5))) * vA; gl_FragColor = vec4(vec3(1.0, 0.84, 0.58) * a * 1.5, 1.0); }`,   // additive: alpha 1, brightness in rgb
   });
-  const pts = new THREE.Points(g, mat); pts.frustumCulled = false; scene.add(pts);
+  const pts = new THREE.Points(g, mat); pts.frustumCulled = false; scene.add(pts); dustU.pts = pts;
 }
 
 /* ---------- trees: a soft, dark core for volume, leaf-cluster cards for the silhouette ---------- */
@@ -2504,7 +2528,7 @@ function setOpenState() {
 // Phones switch off bloom first and never drop below one pixel per screen pixel.
 const perf = { acc: 0, n: 0, warm: 2.5, pr: Q.pr };
 function adapt(raw) {
-  if (perf.warm > 0 || flag("noadapt")) { perf.warm -= raw; return; }   // #noadapt: fixed quality, for screenshots
+  if (perf.warm > 0 || flag("noadapt") || BUILD) { perf.warm -= raw; return; }   // #noadapt: fixed quality, for screenshots
   perf.acc += raw; perf.n++;
   if (perf.acc < 1.5) return;
   const avg = perf.acc / perf.n; perf.acc = 0; perf.n = 0;
@@ -2518,6 +2542,7 @@ function loop() {
   const raw = clock.getDelta(), t = clock.elapsedTime;
   sdt += (Math.min(0.05, raw) - sdt) * 0.2;   // smoothed step: no jumps when a frame comes late
   adapt(raw);            // may resize — do it before drawing so no blank frame is shown
+  if (BUILD) buildFrame();
   update(sdt, t);
   composer.render(sdt);
   if (snap.want) takeSnap();
@@ -2556,9 +2581,131 @@ async function boot() {
   renderControl(); tick();
   window.__tt = { S, audio, song, openDrawer, setDist: (d) => { S.dist = clamp(d, 0, STOP_DIST); S.arrived = false; }, STOP_DIST, doorAction, renderer, camera, scene, enterField, collectKey, hitsKey, keyRig, makeTicket, snap, phase, CH };
   // straight in after a form post or with #door; everyone else gets the Enter button (the click also unlocks the sound)
-  if (flag("door") || posted || flag("nogate")) enterField(false);
+  if (BUILD) { initBuild(); enterField(false); S.spawnAt = -1; S.spawnDone = true; $("flash").hidden = true; }
+  else if (flag("door") || posted || flag("nogate")) enterField(false);
   else { $("loader").classList.add("ready"); $("gate").hidden = false; if (!coarse) $("enterBtn").focus({ preventScroll: true }); }
 }
+/* ==========================================================================
+   #build — hidden recording mode for the "how it's made" video.
+   novalife.store/#build: the scene starts flat; every tap (or Space / →) switches on the next technique and
+   writes its name top-left. ← goes back, R restarts, H hides the labels. After the last one the camera walks
+   to the door and the end card fades in. #build,auto: one tap and it plays by itself (2 s hook, 1.6 s a step).
+   #build,clean: no text at all (for your own captions). Nothing is tracked in this mode.
+   ========================================================================== */
+const BUILD_STEPS = [
+  ["No photos. No 3D models. Just code.", ""],
+  ["Procedural Noise", "Turns grey clay into wood"],
+  ["Normal Mapping", "Cuts the grain into every log"],
+  ["Roughness Map", "Splits clean iron from rust"],
+  ["Soft Directional Shadows", "Puts the house on the ground"],
+  ["Subsurface Scattering", "Lights the wheat from behind"],
+  ["Fresnel Rim Light", "Traces every carved edge"],
+  ["Volumetric Fog", "Buries the field in dust"],
+  ["Emissive Bloom", "Now the windows burn"],
+  ["ACES Filmic Tone Mapping", "Balances it all"],
+];
+const BUILD_LAST = BUILD_STEPS.length - 1, BUILD_HOOK = 2, BUILD_STEP = 1.6;
+// where the shot starts and how far it pushes in: further back in portrait (9:16), where the frame is narrow
+const bShot = () => innerHeight > innerWidth ? [12.5, 19] : [22.4, 26];
+const B = { level: 0, end: false, endAt: 0, auto: flag("auto"), clean: flag("clean"), runAt: -1, fx: null, el: {} };
+function solidTex(rgb, srgb) {
+  const t = new THREE.DataTexture(new Uint8Array([rgb[0], rgb[1], rgb[2], 255]), 1, 1);
+  if (srgb) t.colorSpace = THREE.SRGBColorSpace;
+  t.needsUpdate = true; return t;
+}
+function initBuild() {
+  document.documentElement.classList.add("build");
+  const flatN = solidTex([128, 128, 255], false), white = solidTex([255, 255, 255], false), clay = solidTex([178, 172, 164], true);
+  // the "before" look of the metals: one plain roughness, one plain colour, no rust
+  const plain = new Map([[M.iron, [0.55, 0.85, [29, 27, 25]]], [M.brass, [0.32, 0.95, [168, 131, 74]]], [M.gold, [0.28, 1]], [M.glass, [0.06, 0.1]]]);
+  const mats = new Set(), casters = [];
+  scene.traverse((o) => {
+    if (o.castShadow) casters.push(o);
+    (Array.isArray(o.material) ? o.material : [o.material]).forEach((m) => m && m.isMeshStandardMaterial && mats.add(m));
+  });
+  const swaps = [];   // [material, key, step, before, after]
+  for (const m of mats) {
+    const pl = plain.get(m);
+    if (m.map && !m.alphaTest && !m.transparent && !m.alphaToCoverage)
+      swaps.push([m, "map", pl && pl[2] ? 3 : 1, pl && pl[2] ? solidTex(pl[2], true) : clay, m.map]);
+    if (m.normalMap) swaps.push([m, "normalMap", 2, flatN, m.normalMap]);
+    if (m.roughnessMap) swaps.push([m, "roughnessMap", 3, white, m.roughnessMap], [m, "roughness", 3, pl ? pl[0] : 0.5, m.roughness]);
+    if (m.metalnessMap) swaps.push([m, "metalnessMap", 3, white, m.metalnessMap], [m, "metalness", 3, pl ? pl[1] : 0.5, m.metalness]);
+  }
+  B.fx = { swaps, casters, fog: scene.fog.density, glass: M.glass.emissiveIntensity, exposure: renderer.toneMappingExposure };
+  // overlay: a tap catcher over the scene, the label top-left, the end card
+  const ui = document.createElement("div");
+  ui.innerHTML = `<div class="bt" id="bTap"></div><div class="bl" id="bLabel"><b></b><span></span></div>
+    <div class="be" id="bEnd"><p>There's a golden key<br>hidden in this field.</p><strong>novalife.store</strong><small>Die Tür geht am 24.06. auf</small></div>`;
+  document.body.appendChild(ui);
+  B.el = { label: $("bLabel"), end: $("bEnd") };
+  $("bTap").addEventListener("pointerdown", (e) => { e.preventDefault(); e.stopPropagation(); if (e.clientX < innerWidth * 0.22 && !B.auto) buildGo(-1); else buildNext(); });
+  addEventListener("keydown", (e) => {
+    e.stopImmediatePropagation();
+    if (e.key === " " || e.key === "ArrowRight" || e.key === "Enter") { e.preventDefault(); buildNext(); }
+    else if (e.key === "ArrowLeft" || e.key === "Backspace") { e.preventDefault(); buildGo(-1); }
+    else if (e.key === "r" || e.key === "R") buildRestart();
+    else if (e.key === "h" || e.key === "H") { B.clean = !B.clean; buildShow(); }
+  }, true);
+  buildRestart();
+}
+function buildApply() {
+  const L = B.end ? BUILD_LAST : B.level, fx = B.fx;
+  for (const [m, key, step, before, after] of fx.swaps) m[key] = L >= step ? after : before;
+  for (const o of fx.casters) o.castShadow = L >= 4;
+  fxU.uSSS.value = L >= 5 ? 1 : 0;
+  fxU.uRim.value = L >= 6 ? 1 : 0;
+  scene.fog.density = L >= 7 ? fx.fog : 0.0015; if (dustU.pts) dustU.pts.visible = L >= 7;
+  bloom.enabled = L >= 8; M.glass.emissiveIntensity = L >= 8 ? fx.glass : fx.glass * 0.55;
+  // before ACES: plain linear output, clipped highlights, no grade
+  renderer.toneMapping = L >= 9 ? THREE.ACESFilmicToneMapping : THREE.LinearToneMapping;
+  renderer.toneMappingExposure = L >= 9 ? fx.exposure : 0.5;
+  grade.enabled = L >= 9;
+}
+function buildShow() {
+  const lb = B.el.label, [name, sub] = BUILD_STEPS[B.level];
+  lb.classList.remove("on");
+  if (!B.end && !B.clean) { lb.querySelector("b").textContent = name; lb.querySelector("span").textContent = sub; void lb.offsetWidth; lb.classList.add("on"); }
+  if (!B.end) [B.el.end, ...B.el.end.children].forEach((c) => c.classList.remove("on"));
+}
+function buildGo(d) {
+  if (B.end) { if (d < 0) { B.end = false; buildApply(); buildShow(); } return; }
+  const next = B.level + d;
+  if (next > BUILD_LAST) { B.end = true; B.endAt = performance.now(); buildApply(); buildShow(); return; }
+  B.level = clamp(next, 0, BUILD_LAST); buildApply(); buildShow();
+}
+function buildNext() {
+  if (B.auto) { if (B.runAt < 0 || B.end) { buildRestart(); B.runAt = performance.now(); } return; }
+  if (B.end) buildRestart(); else buildGo(1);
+}
+function buildRestart() {
+  B.level = 0; B.end = false; B.runAt = -1;
+  S.dist = bShot()[0]; S.vel = 0; S.scrollVel = 0; S.arrived = false;
+  buildApply(); buildShow();
+}
+// every frame: the timeline (auto), a slow push-in, the walk to the door at the end, the house kept centred
+function buildFrame() {
+  const now = performance.now();
+  if (B.auto && B.runAt >= 0 && !B.end) {
+    const e = (now - B.runAt) / 1000, L = e < BUILD_HOOK ? 0 : Math.min(BUILD_LAST + 1, 1 + Math.floor((e - BUILD_HOOK) / BUILD_STEP));
+    if (L > BUILD_LAST) { B.end = true; B.endAt = now; buildApply(); buildShow(); }
+    else if (L !== B.level) { B.level = L; buildApply(); buildShow(); }
+  }
+  const stopAt = STOP_DIST - 1.6;
+  S.holding = S.holdingBack = false; S.tLookX = S.tLookY = 0; S.turnDir = 0; S.lookedAt = now; S.hinted = true;
+  const [d0, d1] = bShot();
+  S.scrollVel = B.end ? (S.dist < stopAt ? WALK * 0.5 : 0) : (S.dist < d1 ? (d1 - d0) / (BUILD_HOOK + BUILD_LAST * BUILD_STEP) : 0);
+  if (B.end) {
+    const e = (now - B.endAt) / 1000, kids = B.el.end.children;
+    if (!B.clean) { B.el.end.classList.toggle("on", e > 1); kids[0].classList.toggle("on", e > 1.2); kids[1].classList.toggle("on", e > 3.2); kids[2].classList.toggle("on", e > 3.9); }
+  }
+  // keep the izba in the middle of the frame
+  const u = S.dist / PATH_LEN, p = pathCurve.getPointAt(u), tg = pathCurve.getTangentAt(Math.min(u + 0.01, 1));
+  const look = tmpL.copy(p).addScaledVector(tg, 12).lerp(doorLook, 0.35 + 0.65 * smooth(16, 1.5, STOP_DIST - S.dist)).sub(p);
+  const want = tmpV.copy(doorLook).sub(p);
+  S.yaw = S.yawS = Math.atan2(look.z * want.x - look.x * want.z, look.x * want.x + look.z * want.z);
+}
+
 function enterField(withSound) {
   if (S.started) return;
   S.started = true;

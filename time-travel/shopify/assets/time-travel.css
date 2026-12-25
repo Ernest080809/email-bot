@@ -185,3 +185,18 @@ a.submit{text-decoration:none}
 @media (prefers-reduced-motion:reduce){
   *,*::before,*::after{transition-duration:.01ms!important;animation:none!important}
 }
+/* #build: hidden recording mode for the "how it's made" video */
+html.build .hud,html.build .walk,html.build .spawn,html.build .flash,html.build .caption,html.build .drawer{display:none!important}
+.bt{position:fixed;inset:0;z-index:70;cursor:none;touch-action:none;-webkit-user-select:none;user-select:none}
+.bl{position:fixed;left:max(6vw,20px);top:max(11vh,64px);z-index:71;max-width:78vw;pointer-events:none;opacity:0;transform:translateY(4px);transition:opacity .16s,transform .16s;text-shadow:0 1px 14px rgba(0,0,0,.55)}
+.bl.on{opacity:1;transform:none}
+.bl b{display:block;font-family:var(--ui);font-weight:700;font-size:clamp(22px,6vw,36px);line-height:1.08;color:#fff}
+.bl span{display:block;margin-top:6px;font-family:var(--ui);font-weight:500;font-size:clamp(14px,3.9vw,20px);line-height:1.25;color:rgba(255,255,255,.86)}
+.be{position:fixed;inset:0;z-index:71;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:0 8vw;text-align:center;pointer-events:none}
+.be::before{content:"";position:absolute;inset:0;background:radial-gradient(ellipse 80% 45% at 50% 50%,rgba(14,8,3,.5),transparent 75%);opacity:0;transition:opacity .9s}
+.be.on::before{opacity:1}
+.be>*{position:relative;opacity:0;transition:opacity .7s var(--ease)}
+.be .on{opacity:1}
+.be p{margin:0;font-family:var(--display);font-style:italic;font-size:clamp(30px,7.4vw,58px);line-height:1.04;text-shadow:0 2px 40px rgba(20,10,0,.6)}
+.be strong{font-family:var(--ui);font-weight:600;font-size:clamp(15px,4.2vw,22px);letter-spacing:.32em;text-transform:uppercase;text-shadow:0 1px 18px rgba(0,0,0,.5)}
+.be small{font-family:var(--mono);font-size:clamp(11px,3vw,13px);letter-spacing:.16em;text-transform:uppercase;color:var(--bone-dim)}

@@ -42,8 +42,8 @@ const CONFIG = {
   mode: "auto",
   shopHosts: ["novalife.store", "myshopify.com"],
   endpoint: "",                                          // e.g. a Formspree URL (POST JSON)
-  privacyUrl: "/policies/privacy-policy",
-  imprintUrl: "/policies/legal-notice",
+  privacyUrl: "/pages/datenschutz",
+  imprintUrl: "/pages/impressum",
 };
 
 /* ==========================================================================
